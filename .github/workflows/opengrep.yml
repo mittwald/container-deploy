@@ -30,13 +30,15 @@ jobs:
       - name: Test custom rules
         run: opengrep test .opengrep/rules/
 
-      # Fetches the rule packs from the Semgrep registry.
+      # Fetches all TypeScript and JavaScript rules from the Semgrep registry
+      # (the curated p/typescript and p/javascript packs contain only a
+      # third of them).
       - name: Scan with Semgrep rules
         run: |
           opengrep scan --error \
             --exclude .opengrep \
-            --config p/typescript \
-            --config p/javascript \
+            --config r/typescript \
+            --config r/javascript \
             .
 
       - name: Scan for synchronous calls
