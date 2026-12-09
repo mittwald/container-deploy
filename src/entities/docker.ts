@@ -4,7 +4,7 @@
     build Docker images locally, and push to registries.
 */
 
-import { spawn, spawnSync, execSync } from "child_process";
+import { spawn, execSync } from "child_process";
 
 import {
     RegistryData,
@@ -62,6 +62,61 @@ function runCommand(
     });
 }
 
+interface CapturedCommandResult {
+    /** Exit code of the command, or null if it was killed by a signal. */
+    status: number | null;
+    stdout: string;
+    stderr: string;
+}
+
+/**
+ * Runs a command without blocking the event loop, and collects its output
+ * instead of passing it on. Meant for short commands whose output is parsed.
+ *
+ * @throws If the command cannot be started (e.g. it is not installed)
+ */
+function captureCommand(
+    command: string,
+    args: string[],
+): Promise<CapturedCommandResult> {
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, {
+            stdio: ["ignore", "pipe", "pipe"],
+        });
+
+        let stdout = "";
+        let stderr = "";
+        child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => {
+            stdout += chunk;
+        });
+        child.stderr?.setEncoding("utf-8").on("data", (chunk: string) => {
+            stderr += chunk;
+        });
+
+        child.on("error", reject);
+        child.on("close", (status) => resolve({ status, stdout, stderr }));
+    });
+}
+
+/**
+ * Returns the ID of a local image.
+ */
+async function inspectImageId(imageName: string): Promise<string> {
+    const inspectResult = await captureCommand("docker", [
+        "inspect",
+        "--format={{.ID}}",
+        imageName,
+    ]);
+
+    if (inspectResult.status !== 0) {
+        throw new Error(
+            `Failed to inspect built image: ${inspectResult.stderr}`
+        );
+    }
+
+    return inspectResult.stdout.trim();
+}
+
 // Defaults used for the built image reference when the caller does not
 // override them. The full reference is `${registryHost}/${name}:${tag}`.
 export const DEFAULT_IMAGE_NAME = "app-image";
@@ -115,11 +170,8 @@ interface BuildxBuilder {
  * `--format=json` is unsupported (older Buildx), the command fails or emits
  * unparseable output and we fall back to creating our own builder.
  */
-function findBuildkitBuilder(): string | null {
-    const listResult = spawnSync("docker", ["buildx", "ls", "--format=json"], {
-        stdio: ["pipe", "pipe", "pipe"],
-        encoding: "utf-8",
-    });
+async function findBuildkitBuilder(): Promise<string | null> {
+    const listResult = await captureCommand("docker", ["buildx", "ls", "--format=json"]);
 
     if (listResult.status !== 0 || !listResult.stdout) {
         return null;
@@ -165,33 +217,29 @@ function findBuildkitBuilder(): string | null {
  * one with the `docker-container` driver. Returns the builder name to pass via
  * `--builder`, leaving the user's default builder untouched.
  */
-function ensureBuildkitBuilder(): string {
-    const existing = findBuildkitBuilder();
+async function ensureBuildkitBuilder(): Promise<string> {
+    const existing = await findBuildkitBuilder();
     if (existing) {
         return existing;
     }
 
-    const createResult = spawnSync(
-        "docker",
-        [
-            "buildx",
-            "create",
-            "--name",
-            MANAGED_BUILDER_NAME,
-            "--driver",
-            "docker-container",
-        ],
-        { stdio: ["pipe", "pipe", "pipe"], encoding: "utf-8" }
-    );
+    const createResult = await captureCommand("docker", [
+        "buildx",
+        "create",
+        "--name",
+        MANAGED_BUILDER_NAME,
+        "--driver",
+        "docker-container",
+    ]);
 
     if (createResult.status !== 0) {
         // A builder with this name may already exist from a previous run;
         // tolerate that and reuse it. Any other failure is fatal.
-        const stderr = createResult.stderr ?? "";
+        const stderr = createResult.stderr;
         if (!stderr.includes("existing instance")) {
             throw new Error(
                 "Failed to create a Buildx builder for the Railpack build: " +
-                    (stderr.trim() || createResult.error?.message || "unknown error")
+                    (stderr.trim() || "unknown error")
             );
         }
     }
@@ -329,23 +377,7 @@ export async function localDockerBuild(
         );
     }
 
-    const inspectResult = spawnSync("docker", [
-        "inspect",
-        "--format={{.ID}}",
-        imageName,
-    ], {
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    if (inspectResult.status !== 0) {
-        throw new Error(
-            `Failed to inspect built image: ${inspectResult.stderr}`
-        );
-    }
-
-    const imageId = inspectResult.stdout.trim();
-    repositoryData.imageId = imageId;
+    repositoryData.imageId = await inspectImageId(imageName);
     repositoryData.imageName = imageName;
 
     return repositoryData;
@@ -379,7 +411,7 @@ export async function localBuildWithRailpack(
     // The Railpack frontend requires the `docker-container` driver, which the
     // default Buildx builder does not provide. Reuse an existing one or create
     // a dedicated builder so the build works without manual setup.
-    const builder = ensureBuildkitBuilder();
+    const builder = await ensureBuildkitBuilder();
 
     const buildStatus = await runCommand("docker", [
         "buildx",
@@ -407,23 +439,7 @@ export async function localBuildWithRailpack(
         );
     }
 
-    const inspectResult = spawnSync("docker", [
-        "inspect",
-        "--format={{.ID}}",
-        imageName,
-    ], {
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    if (inspectResult.status !== 0) {
-        throw new Error(
-            `Failed to inspect built image: ${inspectResult.stderr}`
-        );
-    }
-
-    const imageId = inspectResult.stdout.trim();
-    repositoryData.imageId = imageId;
+    repositoryData.imageId = await inspectImageId(imageName);
     repositoryData.imageName = imageName;
 
     return repositoryData;

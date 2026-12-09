@@ -1,6 +1,6 @@
 import { EventEmitter } from "events";
 import { PassThrough } from "stream";
-import { spawn, spawnSync } from "child_process";
+import { spawn } from "child_process";
 
 import {
   buildDockerImage,
@@ -12,40 +12,47 @@ import type { RegistryData, RepositoryData } from "../src/types/index";
 
 jest.mock("child_process", () => ({
   spawn: jest.fn(),
-  spawnSync: jest.fn(),
   execSync: jest.fn(),
 }));
 
 const spawnMock = spawn as jest.MockedFunction<typeof spawn>;
-const spawnSyncMock = spawnSync as jest.MockedFunction<typeof spawnSync>;
 
-// Creates a fake child process that writes the given output to stdout and
-// then exits with the given code.
-function fakeChild(exitCode: number, output = "") {
+// Creates a fake child process that writes the given output and then exits
+// with the given code.
+function fakeChild(exitCode: number, stdout = "", stderr = "") {
   const child = new EventEmitter() as any;
   child.stdout = new PassThrough();
   child.stderr = new PassThrough();
 
   setImmediate(() => {
-    child.stdout.end(output);
-    child.stderr.end();
+    child.stdout.end(stdout);
+    child.stderr.end(stderr);
     setImmediate(() => child.emit("close", exitCode));
   });
 
   return child;
 }
 
-// Simulate successful long-running commands (build, login, push) and a
-// successful `docker inspect` returning a fake image ID.
-function mockSuccessfulCommands(output = "") {
-  spawnMock.mockImplementation(() => fakeChild(0, output));
-  spawnSyncMock.mockImplementation((_cmd, args) => {
+// Simulate successful commands: long-running ones (build, login, push) write
+// the given output, `docker inspect` returns a fake image ID, and
+// `docker buildx ls` returns the given builders.
+function mockSuccessfulCommands(output = "", buildxBuilders: object[] = []) {
+  spawnMock.mockImplementation((_cmd, args) => {
     const argv = (args as string[]) ?? [];
-    if (argv.includes("inspect")) {
-      return { status: 0, stdout: "sha256:test-id\n", stderr: "" } as any;
+    if (argv[0] === "inspect") {
+      return fakeChild(0, "sha256:test-id\n");
     }
-    return { status: 0, stdout: "", stderr: "" } as any;
+    if (argv[0] === "buildx" && argv[1] === "ls") {
+      return fakeChild(0, buildxBuilders.map((b) => JSON.stringify(b)).join("\n"));
+    }
+    return fakeChild(0, output);
   });
+}
+
+function getCallArgs(subcommand: string): string[] | undefined {
+  return spawnMock.mock.calls
+    .map((c) => c[1] as string[])
+    .find((argv) => argv.join(" ").startsWith(subcommand));
 }
 
 // Extracts the `-t <imageName>` argument from the build invocation.
@@ -168,6 +175,33 @@ describe("buildDockerImage command execution", () => {
     );
   });
 
+  it("reads the image ID without passing the inspect output on", async () => {
+    mockSuccessfulCommands();
+    const onOutput = jest.fn();
+
+    const result = await buildDockerImage(
+      registryData,
+      makeRepositoryData(),
+      undefined,
+      { onOutput },
+    );
+
+    expect(result.imageId).toBe("sha256:test-id");
+    expect(onOutput).not.toHaveBeenCalled();
+  });
+
+  it("throws if the image cannot be inspected", async () => {
+    spawnMock.mockImplementation((_cmd, args) =>
+      (args as string[])[0] === "inspect"
+        ? fakeChild(1, "", "No such image")
+        : fakeChild(0)
+    );
+
+    await expect(
+      buildDockerImage(registryData, makeRepositoryData())
+    ).rejects.toThrow("Failed to inspect built image: No such image");
+  });
+
   it("throws if the build fails", async () => {
     mockSuccessfulCommands();
     spawnMock.mockImplementation(() => fakeChild(1));
@@ -188,6 +222,84 @@ describe("buildDockerImage command execution", () => {
     await expect(
       buildDockerImage(registryData, makeRepositoryData())
     ).rejects.toThrow("spawn docker ENOENT");
+  });
+});
+
+describe("buildDockerImage with Railpack", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  function makeRailpackRepositoryData(): RepositoryData {
+    return {
+      buildContext: "/tmp/test-repo",
+      ports: ["80:80/tcp"],
+      railpackPlanPath: "/tmp/test-repo/railpack-plan.json",
+    };
+  }
+
+  function getUsedBuilder(): string | undefined {
+    const argv = getCallArgs("buildx build");
+    return argv?.[argv.indexOf("--builder") + 1];
+  }
+
+  it("reuses a running BuildKit-backed builder", async () => {
+    mockSuccessfulCommands("", [
+      { Name: "default", Driver: "docker", Current: true, Nodes: [{ Status: "running" }] },
+      { Name: "idle", Driver: "docker-container", Nodes: [{ Status: "inactive" }] },
+      { Name: "mine", Driver: "docker-container", Nodes: [{ Status: "running" }] },
+    ]);
+
+    await buildDockerImage(registryData, makeRailpackRepositoryData());
+
+    expect(getUsedBuilder()).toBe("mine");
+    expect(getCallArgs("buildx create")).toBeUndefined();
+  });
+
+  it("creates a builder if there is no BuildKit-backed one", async () => {
+    mockSuccessfulCommands("", [
+      { Name: "default", Driver: "docker", Current: true, Nodes: [{ Status: "running" }] },
+    ]);
+
+    await buildDockerImage(registryData, makeRailpackRepositoryData());
+
+    expect(getCallArgs("buildx create")).toEqual([
+      "buildx",
+      "create",
+      "--name",
+      "container-deploy-builder",
+      "--driver",
+      "docker-container",
+    ]);
+    expect(getUsedBuilder()).toBe("container-deploy-builder");
+  });
+
+  it("reuses the managed builder if it already exists", async () => {
+    spawnMock.mockImplementation((_cmd, args) => {
+      const argv = (args as string[]).join(" ");
+      if (argv.startsWith("buildx create")) {
+        return fakeChild(1, "", 'ERROR: existing instance for "container-deploy-builder"');
+      }
+      return fakeChild(0, argv.startsWith("inspect") ? "sha256:test-id\n" : "");
+    });
+
+    await buildDockerImage(registryData, makeRailpackRepositoryData());
+
+    expect(getUsedBuilder()).toBe("container-deploy-builder");
+  });
+
+  it("throws if the builder cannot be created", async () => {
+    spawnMock.mockImplementation((_cmd, args) =>
+      (args as string[]).join(" ").startsWith("buildx create")
+        ? fakeChild(1, "", "permission denied")
+        : fakeChild(0)
+    );
+
+    await expect(
+      buildDockerImage(registryData, makeRailpackRepositoryData())
+    ).rejects.toThrow(
+      "Failed to create a Buildx builder for the Railpack build: permission denied"
+    );
   });
 });
 
