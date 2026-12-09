@@ -14,7 +14,11 @@ export {
   DEFAULT_IMAGE_NAME,
   DEFAULT_IMAGE_TAG
 } from "./entities/docker.js";
-export type { ImageOptions } from "./entities/docker.js";
+export type {
+  ImageOptions,
+  CommandOutputOptions,
+  OutputCallback
+} from "./entities/docker.js";
 
 // Entity operations
 export {

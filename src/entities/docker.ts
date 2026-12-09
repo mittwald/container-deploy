@@ -4,7 +4,7 @@
     build Docker images locally, and push to registries.
 */
 
-import { spawnSync, execSync } from "child_process";
+import { spawn, execSync } from "child_process";
 
 import {
     RegistryData,
@@ -14,6 +14,90 @@ import {
 interface ToolCheckResult {
     available: boolean;
     error?: string;
+}
+
+/**
+ * Receives output (stdout and stderr) of a Docker command, in chunks as they
+ * arrive. A chunk is not necessarily a complete line.
+ */
+export type OutputCallback = (chunk: string) => void;
+
+export interface CommandOutputOptions {
+    /**
+     * Receives the output of the Docker commands. If set, the output is not
+     * written to the inherited stdio of the current process. Use this to
+     * integrate the output into your own progress rendering.
+     */
+    onOutput?: OutputCallback;
+}
+
+/**
+ * Runs a command without blocking the event loop, so that callers can do
+ * other work while it runs. The output is passed to `onOutput` if given,
+ * along with the stream it was written to, and written to the inherited
+ * stdio otherwise.
+ *
+ * @returns The exit code of the command, or null if it was killed by a signal
+ * @throws If the command cannot be started (e.g. it is not installed)
+ */
+function runCommand(
+    command: string,
+    args: string[],
+    options: {
+        cwd?: string;
+        onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
+    } = {},
+): Promise<number | null> {
+    const { cwd, onOutput } = options;
+
+    return new Promise((resolve, reject) => {
+        const child = spawn(command, args, {
+            cwd,
+            stdio: onOutput ? ["ignore", "pipe", "pipe"] : "inherit",
+        });
+
+        if (onOutput) {
+            child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stdout"));
+            child.stderr?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stderr"));
+        }
+
+        child.on("error", reject);
+        child.on("close", (code) => resolve(code));
+    });
+}
+
+/**
+ * Like `runCommand`, but collects the output instead of passing it on. Meant
+ * for short commands whose output is parsed.
+ */
+async function captureCommand(command: string, args: string[]) {
+    const output = { stdout: "", stderr: "" };
+    const status = await runCommand(command, args, {
+        onOutput: (chunk, stream) => {
+            output[stream] += chunk;
+        },
+    });
+
+    return { status, ...output };
+}
+
+/**
+ * Returns the ID of a local image.
+ */
+async function inspectImageId(imageName: string): Promise<string> {
+    const inspectResult = await captureCommand("docker", [
+        "inspect",
+        "--format={{.ID}}",
+        imageName,
+    ]);
+
+    if (inspectResult.status !== 0) {
+        throw new Error(
+            `Failed to inspect built image: ${inspectResult.stderr}`
+        );
+    }
+
+    return inspectResult.stdout.trim();
 }
 
 // Defaults used for the built image reference when the caller does not
@@ -69,11 +153,8 @@ interface BuildxBuilder {
  * `--format=json` is unsupported (older Buildx), the command fails or emits
  * unparseable output and we fall back to creating our own builder.
  */
-function findBuildkitBuilder(): string | null {
-    const listResult = spawnSync("docker", ["buildx", "ls", "--format=json"], {
-        stdio: ["pipe", "pipe", "pipe"],
-        encoding: "utf-8",
-    });
+async function findBuildkitBuilder(): Promise<string | null> {
+    const listResult = await captureCommand("docker", ["buildx", "ls", "--format=json"]);
 
     if (listResult.status !== 0 || !listResult.stdout) {
         return null;
@@ -119,33 +200,29 @@ function findBuildkitBuilder(): string | null {
  * one with the `docker-container` driver. Returns the builder name to pass via
  * `--builder`, leaving the user's default builder untouched.
  */
-function ensureBuildkitBuilder(): string {
-    const existing = findBuildkitBuilder();
+async function ensureBuildkitBuilder(): Promise<string> {
+    const existing = await findBuildkitBuilder();
     if (existing) {
         return existing;
     }
 
-    const createResult = spawnSync(
-        "docker",
-        [
-            "buildx",
-            "create",
-            "--name",
-            MANAGED_BUILDER_NAME,
-            "--driver",
-            "docker-container",
-        ],
-        { stdio: ["pipe", "pipe", "pipe"], encoding: "utf-8" }
-    );
+    const createResult = await captureCommand("docker", [
+        "buildx",
+        "create",
+        "--name",
+        MANAGED_BUILDER_NAME,
+        "--driver",
+        "docker-container",
+    ]);
 
     if (createResult.status !== 0) {
         // A builder with this name may already exist from a previous run;
         // tolerate that and reuse it. Any other failure is fatal.
-        const stderr = createResult.stderr ?? "";
+        const stderr = createResult.stderr;
         if (!stderr.includes("existing instance")) {
             throw new Error(
                 "Failed to create a Buildx builder for the Railpack build: " +
-                    (stderr.trim() || createResult.error?.message || "unknown error")
+                    (stderr.trim() || "unknown error")
             );
         }
     }
@@ -226,11 +303,15 @@ export function checkRequiredTools(): void {
 /**
  * Builds a Docker image from the local repository. Later down the line this
  * might be called remotely.
+ *
+ * Only the registry URI is needed to name the image, so the build can run
+ * while the registry is still being set up.
  */
 export async function localDockerBuild(
-    registryData: RegistryData,
+    registryData: Pick<RegistryData, "uri">,
     repositoryData: RepositoryData,
     imageOptions?: ImageOptions,
+    outputOptions?: CommandOutputOptions,
 ) {
     if (!repositoryData.dockerfilePath || !repositoryData.buildContext) {
         throw new Error(
@@ -268,34 +349,18 @@ export async function localDockerBuild(
               repositoryData.buildContext,
           ];
 
-    const buildResult = spawnSync("docker", buildArgs, {
+    const buildStatus = await runCommand("docker", buildArgs, {
         cwd: repositoryData.buildContext,
-        stdio: "inherit",
+        onOutput: outputOptions?.onOutput,
     });
 
-    if (buildResult.status !== 0) {
+    if (buildStatus !== 0) {
         throw new Error(
-            `Docker build failed with status ${buildResult.status}`
+            `Docker build failed with status ${buildStatus}`
         );
     }
 
-    const inspectResult = spawnSync("docker", [
-        "inspect",
-        "--format={{.ID}}",
-        imageName,
-    ], {
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    if (inspectResult.status !== 0) {
-        throw new Error(
-            `Failed to inspect built image: ${inspectResult.stderr}`
-        );
-    }
-
-    const imageId = inspectResult.stdout.trim();
-    repositoryData.imageId = imageId;
+    repositoryData.imageId = await inspectImageId(imageName);
     repositoryData.imageName = imageName;
 
     return repositoryData;
@@ -305,11 +370,15 @@ export async function localDockerBuild(
  * Builds a Docker image using Railpack and Docker Buildx (BuildKit). This path
  * is more efficient for complex projects and provides better caching and
  * multi-platform builds.
+ *
+ * Only the registry URI is needed to name the image, so the build can run
+ * while the registry is still being set up.
  */
 export async function localBuildWithRailpack(
-    registryData: RegistryData,
+    registryData: Pick<RegistryData, "uri">,
     repositoryData: RepositoryData,
     imageOptions?: ImageOptions,
+    outputOptions?: CommandOutputOptions,
 ) {
     if (!repositoryData.railpackPlanPath) {
         throw new Error("Railpack plan path is required for buildx build");
@@ -325,9 +394,9 @@ export async function localBuildWithRailpack(
     // The Railpack frontend requires the `docker-container` driver, which the
     // default Buildx builder does not provide. Reuse an existing one or create
     // a dedicated builder so the build works without manual setup.
-    const builder = ensureBuildkitBuilder();
+    const builder = await ensureBuildkitBuilder();
 
-    const buildResult = spawnSync("docker", [
+    const buildStatus = await runCommand("docker", [
         "buildx",
         "build",
         "--builder",
@@ -344,32 +413,16 @@ export async function localBuildWithRailpack(
         repositoryData.buildContext,
     ], {
         cwd: repositoryData.buildContext,
-        stdio: "inherit",
+        onOutput: outputOptions?.onOutput,
     });
 
-    if (buildResult.status !== 0) {
+    if (buildStatus !== 0) {
         throw new Error(
-            `Docker buildx build failed with status ${buildResult.status}`
+            `Docker buildx build failed with status ${buildStatus}`
         );
     }
 
-    const inspectResult = spawnSync("docker", [
-        "inspect",
-        "--format={{.ID}}",
-        imageName,
-    ], {
-        encoding: "utf-8",
-        stdio: ["pipe", "pipe", "pipe"],
-    });
-
-    if (inspectResult.status !== 0) {
-        throw new Error(
-            `Failed to inspect built image: ${inspectResult.stderr}`
-        );
-    }
-
-    const imageId = inspectResult.stdout.trim();
-    repositoryData.imageId = imageId;
+    repositoryData.imageId = await inspectImageId(imageName);
     repositoryData.imageName = imageName;
 
     return repositoryData;
@@ -380,17 +433,23 @@ export async function localBuildWithRailpack(
  * available and decides which build method to use:
  * - If `railpackPlanPath` exists: uses Buildx with Railpack.
  * - Otherwise: uses the repository Dockerfile with a standard Docker build.
+ *
+ * The build does not block the event loop. Only the registry URI is needed
+ * to name the image (see `getProjectRegistryUri`), so callers can run the
+ * build concurrently with `setupProjectRegistry`; only the push has to wait
+ * for the registry.
  */
 export async function buildDockerImage(
-    registryData: RegistryData,
+    registryData: Pick<RegistryData, "uri">,
     repositoryData: RepositoryData,
     imageOptions?: ImageOptions,
+    outputOptions?: CommandOutputOptions,
 ) {
     if (repositoryData.railpackPlanPath) {
-        return await localBuildWithRailpack(registryData, repositoryData, imageOptions);
+        return await localBuildWithRailpack(registryData, repositoryData, imageOptions, outputOptions);
     }
 
-    return await localDockerBuild(registryData, repositoryData, imageOptions);
+    return await localDockerBuild(registryData, repositoryData, imageOptions, outputOptions);
 }
 
 /**
@@ -400,10 +459,11 @@ export async function buildDockerImage(
 export async function localDockerPush(
     repositoryData: RepositoryData,
     registryData: RegistryData,
+    outputOptions?: CommandOutputOptions,
 ) {
     // XXX: removing protocol shouldn't be needed
     const registryHost = registryData.uri.replace(/^https?:\/\//, "");
-    const loginResult = spawnSync(
+    const loginStatus = await runCommand(
         "docker",
         [
             "login",
@@ -413,29 +473,25 @@ export async function localDockerPush(
             "-p",
             registryData.password,
         ],
-        {
-            stdio: "inherit",
-        }
+        { onOutput: outputOptions?.onOutput }
     );
 
-    if (loginResult.status !== 0) {
+    if (loginStatus !== 0) {
         throw new Error(
-            `Docker login failed with status ${loginResult.status}`
+            `Docker login failed with status ${loginStatus}`
         );
     }
 
-    const pushResult = spawnSync(
+    const pushStatus = await runCommand(
         "docker",
         [
             "push",
             repositoryData.imageName!,
         ],
-        {
-            stdio: "inherit",
-        }
+        { onOutput: outputOptions?.onOutput }
     );
 
-    if (pushResult.status !== 0) {
-        throw new Error(`Docker push failed with status ${pushResult.status}`);
+    if (pushStatus !== 0) {
+        throw new Error(`Docker push failed with status ${pushStatus}`);
     }
 }
