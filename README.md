@@ -511,7 +511,7 @@ All new features should include:
 - Tests in `test/`
 - Documentation in this README
 
-External commands must not block the event loop, so that callers can do other work (like setting up the registry or rendering progress) while they run. Use `runCommand` / `captureCommand` from `src/utils/command.ts` instead of `execSync` / `spawnSync`, and `fs/promises` instead of synchronous file access. The OpenGrep workflow (`.github/workflows/opengrep.yml`) enforces this with the rule in `.opengrep/rules/no-sync-calls.yaml`, and also scans with the default OpenGrep rules for TypeScript and JavaScript.
+External commands must not block the event loop, so that callers can do other work (like setting up the registry or rendering progress) while they run. Use `runCommand` / `captureCommand` from `src/utils/command.ts` instead of `execSync` / `spawnSync`, and `fs/promises` instead of synchronous file access. The OpenGrep workflow (`.github/workflows/opengrep.yml`) enforces this with the rule in `.opengrep/rules/no-sync-calls.yaml`, and also scans with the TypeScript and JavaScript rules from [semgrep/semgrep-rules](https://github.com/semgrep/semgrep-rules).
 
 ## Project Structure
 

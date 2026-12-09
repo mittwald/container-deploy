@@ -11,8 +11,10 @@ permissions:
 env:
   OPENGREP_VERSION: v2.1.0
   OPENGREP_SHA256: d6a68a84c01a3d8ee933f60847decf1b4d0fd7791a26833b32b95922baf28974
-  # opengrep/opengrep-rules is archived; this is its last commit.
-  OPENGREP_RULES_REF: f1d2b562b414783763fd02a6ed2736eaed622efa
+  # Commit of semgrep/semgrep-rules (branch develop) to scan with. Pinned so
+  # that new upstream rules do not break unrelated pull requests; update it
+  # manually from time to time.
+  SEMGREP_RULES_REF: 8eb1ac1eaf0926a8b0434a68552f74edcda40db4
 
 jobs:
   opengrep:
@@ -31,22 +33,22 @@ jobs:
 
       # Checked out outside the workspace, so that the test files in the
       # rules repository are not scanned.
-      - name: Fetch default rules
+      - name: Fetch Semgrep rules
         run: |
-          git init -q "$RUNNER_TEMP/opengrep-rules"
-          git -C "$RUNNER_TEMP/opengrep-rules" fetch -q --depth 1 \
-            https://github.com/opengrep/opengrep-rules.git "$OPENGREP_RULES_REF"
-          git -C "$RUNNER_TEMP/opengrep-rules" checkout -q FETCH_HEAD
+          git init -q "$RUNNER_TEMP/semgrep-rules"
+          git -C "$RUNNER_TEMP/semgrep-rules" fetch -q --depth 1 \
+            https://github.com/semgrep/semgrep-rules.git "$SEMGREP_RULES_REF"
+          git -C "$RUNNER_TEMP/semgrep-rules" checkout -q FETCH_HEAD
 
       - name: Test custom rules
         run: opengrep test .opengrep/rules/
 
-      - name: Scan with default rules
+      - name: Scan with Semgrep rules
         run: |
           opengrep scan --error \
             --exclude .opengrep \
-            --config "$RUNNER_TEMP/opengrep-rules/typescript" \
-            --config "$RUNNER_TEMP/opengrep-rules/javascript" \
+            --config "$RUNNER_TEMP/semgrep-rules/typescript" \
+            --config "$RUNNER_TEMP/semgrep-rules/javascript" \
             .
 
       - name: Scan for synchronous calls
