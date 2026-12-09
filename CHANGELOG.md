@@ -1,3 +1,9 @@
+## [2.1.0](https://github.com/mittwald/container-deploy/compare/v2.0.2...v2.1.0) (2026-12-09)
+
+### Features
+
+* **docker:** run builds and pushes without blocking the event loop ([#32](https://github.com/mittwald/container-deploy/issues/32)) ([28448c7](https://github.com/mittwald/container-deploy/commit/28448c7824678a8614022c5faf9ec1f5e2db526e))
+
 ## [2.0.2](https://github.com/mittwald/container-deploy/compare/v2.0.1...v2.0.2) (2026-11-02)
 
 ### Bug Fixes
