@@ -1,16 +1,17 @@
 import fs from "fs/promises";
 import os from "os";
 import path from "path";
-import { execSync } from "child_process";
+import { spawn } from "child_process";
 
 import { checkRepository } from "../src/entities/repository";
 import { pathExists } from "../src/utils/helpers";
+import { fakeChild, fakeUnstartableChild } from "./fake-child";
 
 jest.mock("child_process", () => ({
-  execSync: jest.fn(),
+  spawn: jest.fn(),
 }));
 
-const execSyncMock = execSync as jest.MockedFunction<typeof execSync>;
+const spawnMock = spawn as jest.MockedFunction<typeof spawn>;
 
 describe("checkRepository", () => {
   const initialCwd = process.cwd();
@@ -77,25 +78,42 @@ describe("checkRepository", () => {
     expect(repositoryData.ports[0]).toBe("80:80/tcp");
   });
 
+  it("should run railpack prepare in the project directory if there is no Dockerfile", async () => {
+    // Stands in for the plan that railpack writes into the project directory
+    await fs.writeFile(path.join(testDir, "railpack-plan.json"), "{}", "utf-8");
+    spawnMock.mockImplementationOnce(() => fakeChild(0));
+
+    const repositoryData = await checkRepository();
+
+    expect(spawnMock).toHaveBeenCalledWith(
+      "railpack",
+      ["prepare", ".", "--plan-out", "railpack-plan.json", "--info-out", "railpack-info.json"],
+      expect.objectContaining({ cwd: process.cwd() }),
+    );
+    expect(repositoryData.railpackPlanPath).toBe(path.join(process.cwd(), "railpack-plan.json"));
+  });
+
   it("should throw railpack output when railpack plan generation fails", async () => {
-    const railpackError = new Error("Command failed: railpack prepare .") as Error & {
-      stdout: string;
-      stderr: string;
-    };
-    railpackError.stdout = "detected project files";
-    railpackError.stderr = "unsupported project layout";
-    execSyncMock.mockImplementationOnce(() => {
-      throw railpackError;
-    });
+    spawnMock.mockImplementationOnce(() =>
+      fakeChild(1, "detected project files", "unsupported project layout"),
+    );
 
     await expect(checkRepository()).rejects.toThrow(
-      /Railpack failed to prepare a build plan[\s\S]*detected project files[\s\S]*unsupported project layout/,
+      /Railpack failed to prepare a build plan[\s\S]*detected project files[\s\S]*unsupported project layout[\s\S]*railpack exited with status 1/,
     );
     await expect(pathExists(path.join(testDir, "Dockerfile"))).resolves.toBe(false);
   });
 
+  it("should throw when railpack cannot be started", async () => {
+    spawnMock.mockImplementationOnce(() => fakeUnstartableChild("railpack"));
+
+    await expect(checkRepository()).rejects.toThrow(
+      /Railpack failed to prepare a build plan[\s\S]*spawn railpack ENOENT/,
+    );
+  });
+
   it("should throw when railpack succeeds without writing a plan", async () => {
-    execSyncMock.mockReturnValueOnce("");
+    spawnMock.mockImplementationOnce(() => fakeChild(0));
 
     await expect(checkRepository()).rejects.toThrow(
       "Railpack finished successfully but did not create railpack-plan.json",

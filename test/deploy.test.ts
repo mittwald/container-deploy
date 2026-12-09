@@ -4,7 +4,7 @@ import type { DeployOptions, DeployResult } from "../src/types/index";
 
 // --- Mock all the entities that deployProject depends on
 jest.mock("../src/entities/docker", () => ({
-  checkRequiredTools: jest.fn(),
+  checkRequiredTools: jest.fn(async () => undefined),
   buildDockerImage: jest.fn(async (registryData, repositoryData) => ({
     ...repositoryData,
     imageId: "sha256:test-image-id",
@@ -135,9 +135,9 @@ describe("deployProject integration test", () => {
 
   it("should handle errors from tool checks", async () => {
     const dockerModule = require("../src/entities/docker");
-    dockerModule.checkRequiredTools.mockImplementationOnce(() => {
-      throw new Error("Docker is not installed or not available in your PATH. Please install Docker from https://www.docker.com/products/docker-desktop or ensure it is properly installed and available in your system PATH.\n\nRailpack is not installed or not available in your PATH. Please install Railpack from https://railpack.io or ensure it is properly installed and available in your system PATH.");
-    });
+    dockerModule.checkRequiredTools.mockRejectedValueOnce(
+      new Error("Docker is not installed or not available in your PATH. Please install Docker from https://www.docker.com/products/docker-desktop or ensure it is properly installed and available in your system PATH.\n\nRailpack is not installed or not available in your PATH. Please install Railpack from https://railpack.io or ensure it is properly installed and available in your system PATH.")
+    );
 
     const testProjectId = "test-project-uuid";
     const options: DeployOptions = {

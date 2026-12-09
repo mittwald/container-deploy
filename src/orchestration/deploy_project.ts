@@ -23,7 +23,7 @@ export async function deployProject(opts: DeployOptions): Promise<DeployResult> 
     throw new Error("Provide stackId or both registryStackId and applicationStackId.");
   }
 
-  checkRequiredTools();
+  await checkRequiredTools();
 
   const registryData = await setupProjectRegistry(
     opts.apiClient,

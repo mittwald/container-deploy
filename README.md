@@ -106,8 +106,9 @@ Pure API wrappers with no orchestration logic. Each handles a single domain:
 #### `entities/docker.ts` – Docker Operations
 - **Responsibility**: Docker image building, checking, and pushing
 - **Key Functions**:
-  - `checkDocker()` – Verify Docker is installed and running
-  - `checkRailpack()` – Verify Railpack build tool is available
+  - `checkDocker()` – Verify Docker is installed and running (async)
+  - `checkRailpack()` – Verify Railpack build tool is available (async)
+  - `checkRequiredTools()` – Verify both, rejecting with one error that names every missing tool (async)
   - `localDockerBuild()` – Build Docker image locally
   - `localBuildWithRailpack()` – Build with Mittwald's Railpack tool
   - `buildDockerImage()` – Build with Railpack when a plan exists, otherwise use the repository Dockerfile
@@ -510,6 +511,8 @@ All new features should include:
 - Tests in `test/`
 - Documentation in this README
 
+External commands must not block the event loop, so that callers can do other work (like setting up the registry or rendering progress) while they run. Use `runCommand` / `captureCommand` from `src/utils/command.ts` instead of `execSync` / `spawnSync`, and `fs/promises` instead of synchronous file access. The OpenGrep workflow (`.github/workflows/opengrep.yml`) enforces this with the rule in `.opengrep/rules/no-sync-calls.yaml`, and also scans with the default OpenGrep rules for TypeScript and JavaScript.
+
 ## Project Structure
 
 ```
@@ -527,6 +530,7 @@ src/
 ├── types/            # TypeScript type definitions
 │   └── index.ts      # Core types (DeployOptions, DeployResult, etc.)
 └── utils/            # Utility functions
+    ├── command.ts    # Non-blocking execution of external commands
     └── helpers.ts    # Duration, password generation, etc.
 
 test/
