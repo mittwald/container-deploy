@@ -61,6 +61,8 @@ async function runRailpack(projectRoot: string): Promise<string | null> {
         });
     }
 
+    // projectRoot is the current working directory, not user input.
+    // nosemgrep: path-join-resolve-traversal
     const planPath = path.join(projectRoot, 'railpack-plan.json');
     if (await pathExists(planPath)) {
         return planPath;

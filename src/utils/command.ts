@@ -33,6 +33,9 @@ export function runCommand(
     const { cwd, onOutput } = options;
 
     return new Promise((resolve, reject) => {
+        // No shell is involved, and callers pass fixed command names
+        // (docker, railpack), so the arguments cannot inject commands.
+        // nosemgrep: detect-child-process
         const child = spawn(command, args, {
             cwd,
             stdio: onOutput ? ["ignore", "pipe", "pipe"] : "inherit",
