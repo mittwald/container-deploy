@@ -41,12 +41,9 @@ jobs:
       - name: Test custom rules
         run: opengrep test .opengrep/rules/
 
-      # --no-rewrite-rule-ids keeps the plain rule IDs (instead of IDs
-      # prefixed with the path of the rules directory), so that
-      # `nosemgrep: <rule-id>` comments can refer to them.
       - name: Scan with default rules
         run: |
-          opengrep scan --error --no-rewrite-rule-ids \
+          opengrep scan --error \
             --exclude .opengrep \
             --config "$RUNNER_TEMP/opengrep-rules/typescript" \
             --config "$RUNNER_TEMP/opengrep-rules/javascript" \
