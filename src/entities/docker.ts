@@ -33,8 +33,9 @@ export interface CommandOutputOptions {
 
 /**
  * Runs a command without blocking the event loop, so that callers can do
- * other work while it runs. The output is passed to `onOutput` if given, and
- * written to the inherited stdio otherwise.
+ * other work while it runs. The output is passed to `onOutput` if given,
+ * along with the stream it was written to, and written to the inherited
+ * stdio otherwise.
  *
  * @returns The exit code of the command, or null if it was killed by a signal
  * @throws If the command cannot be started (e.g. it is not installed)
@@ -42,7 +43,10 @@ export interface CommandOutputOptions {
 function runCommand(
     command: string,
     args: string[],
-    options: { cwd?: string } & CommandOutputOptions = {},
+    options: {
+        cwd?: string;
+        onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
+    } = {},
 ): Promise<number | null> {
     const { cwd, onOutput } = options;
 
@@ -53,8 +57,8 @@ function runCommand(
         });
 
         if (onOutput) {
-            child.stdout?.setEncoding("utf-8").on("data", onOutput);
-            child.stderr?.setEncoding("utf-8").on("data", onOutput);
+            child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stdout"));
+            child.stderr?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stderr"));
         }
 
         child.on("error", reject);
@@ -62,40 +66,19 @@ function runCommand(
     });
 }
 
-interface CapturedCommandResult {
-    /** Exit code of the command, or null if it was killed by a signal. */
-    status: number | null;
-    stdout: string;
-    stderr: string;
-}
-
 /**
- * Runs a command without blocking the event loop, and collects its output
- * instead of passing it on. Meant for short commands whose output is parsed.
- *
- * @throws If the command cannot be started (e.g. it is not installed)
+ * Like `runCommand`, but collects the output instead of passing it on. Meant
+ * for short commands whose output is parsed.
  */
-function captureCommand(
-    command: string,
-    args: string[],
-): Promise<CapturedCommandResult> {
-    return new Promise((resolve, reject) => {
-        const child = spawn(command, args, {
-            stdio: ["ignore", "pipe", "pipe"],
-        });
-
-        let stdout = "";
-        let stderr = "";
-        child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => {
-            stdout += chunk;
-        });
-        child.stderr?.setEncoding("utf-8").on("data", (chunk: string) => {
-            stderr += chunk;
-        });
-
-        child.on("error", reject);
-        child.on("close", (status) => resolve({ status, stdout, stderr }));
+async function captureCommand(command: string, args: string[]) {
+    const output = { stdout: "", stderr: "" };
+    const status = await runCommand(command, args, {
+        onOutput: (chunk, stream) => {
+            output[stream] += chunk;
+        },
     });
+
+    return { status, ...output };
 }
 
 /**
