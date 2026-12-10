@@ -9,27 +9,26 @@
 import path from "path";
 import { pathExists } from "../utils/helpers.js";
 import fs from "fs/promises";
-import { execSync } from "child_process";
+import { captureCommand } from "../utils/command.js";
 
 import {
     RepositoryData
 } from "../types/index.js";
 
-const RAILPACK_PREPARE_COMMAND = 'railpack prepare . --plan-out railpack-plan.json --info-out railpack-info.json';
+const RAILPACK_PREPARE_ARGS = [
+    "prepare",
+    ".",
+    "--plan-out",
+    "railpack-plan.json",
+    "--info-out",
+    "railpack-info.json",
+];
+const RAILPACK_PREPARE_COMMAND = `railpack ${RAILPACK_PREPARE_ARGS.join(" ")}`;
 
-function errorOutputToString(output: unknown): string {
-    if (typeof output === "string") {
-        return output.trim();
-    }
-
-    return output === undefined || output === null ? "" : String(output).trim();
-}
-
-function formatRailpackError(error: unknown): Error {
-    const maybeExecError = error as { stdout?: unknown; stderr?: unknown; message?: unknown };
-    const stdout = errorOutputToString(maybeExecError.stdout);
-    const stderr = errorOutputToString(maybeExecError.stderr);
-    const message = typeof maybeExecError.message === "string" ? maybeExecError.message.trim() : "";
+function formatRailpackError(failure: { stdout?: string; stderr?: string; message: string }): Error {
+    const stdout = failure.stdout?.trim();
+    const stderr = failure.stderr?.trim();
+    const message = failure.message.trim();
 
     const details = [
         "Railpack failed to prepare a build plan.",
@@ -43,18 +42,30 @@ function formatRailpackError(error: unknown): Error {
 }
 
 async function runRailpack(projectRoot: string): Promise<string | null> {
+    let result: Awaited<ReturnType<typeof captureCommand>>;
     try {
-        execSync(RAILPACK_PREPARE_COMMAND, {
+        result = await captureCommand("railpack", RAILPACK_PREPARE_ARGS, {
             cwd: projectRoot,
-            stdio: 'pipe',
-            encoding: "utf-8",
         });
-        const planPath = path.join(projectRoot, 'railpack-plan.json');
-        if (await pathExists(planPath)) {
-            return planPath;
-        }
     } catch (error) {
-        throw formatRailpackError(error);
+        throw formatRailpackError({
+            message: error instanceof Error ? error.message : String(error),
+        });
+    }
+
+    if (result.status !== 0) {
+        throw formatRailpackError({
+            stdout: result.stdout,
+            stderr: result.stderr,
+            message: `railpack exited with status ${result.status}`,
+        });
+    }
+
+    // projectRoot is the current working directory, not user input.
+    // nosemgrep: path-join-resolve-traversal
+    const planPath = path.join(projectRoot, 'railpack-plan.json');
+    if (await pathExists(planPath)) {
+        return planPath;
     }
 
     throw new Error(

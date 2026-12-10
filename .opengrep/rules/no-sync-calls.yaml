@@ -1,0 +1,17 @@
+rules:
+  - id: no-sync-calls
+    languages: [typescript, javascript]
+    severity: ERROR
+    message: >-
+      `$FN` blocks the event loop, so callers cannot do other work (like
+      rendering progress or setting up the registry) while it runs. Use the
+      asynchronous variant instead: `runCommand` / `captureCommand` from
+      src/utils/command.ts for external commands, `fs/promises` for file
+      access.
+    patterns:
+      - pattern-either:
+          - pattern: $FN(...)
+          - pattern: $OBJ.$FN(...)
+      - metavariable-regex:
+          metavariable: $FN
+          regex: ^\w*Sync$

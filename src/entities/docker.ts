@@ -4,12 +4,15 @@
     build Docker images locally, and push to registries.
 */
 
-import { spawn, execSync } from "child_process";
-
 import {
     RegistryData,
     RepositoryData,
 } from "../types/index.js";
+import {
+    captureCommand,
+    commandSucceeds,
+    runCommand,
+} from "../utils/command.js";
 
 interface ToolCheckResult {
     available: boolean;
@@ -29,56 +32,6 @@ export interface CommandOutputOptions {
      * integrate the output into your own progress rendering.
      */
     onOutput?: OutputCallback;
-}
-
-/**
- * Runs a command without blocking the event loop, so that callers can do
- * other work while it runs. The output is passed to `onOutput` if given,
- * along with the stream it was written to, and written to the inherited
- * stdio otherwise.
- *
- * @returns The exit code of the command, or null if it was killed by a signal
- * @throws If the command cannot be started (e.g. it is not installed)
- */
-function runCommand(
-    command: string,
-    args: string[],
-    options: {
-        cwd?: string;
-        onOutput?: (chunk: string, stream: "stdout" | "stderr") => void;
-    } = {},
-): Promise<number | null> {
-    const { cwd, onOutput } = options;
-
-    return new Promise((resolve, reject) => {
-        const child = spawn(command, args, {
-            cwd,
-            stdio: onOutput ? ["ignore", "pipe", "pipe"] : "inherit",
-        });
-
-        if (onOutput) {
-            child.stdout?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stdout"));
-            child.stderr?.setEncoding("utf-8").on("data", (chunk: string) => onOutput(chunk, "stderr"));
-        }
-
-        child.on("error", reject);
-        child.on("close", (code) => resolve(code));
-    });
-}
-
-/**
- * Like `runCommand`, but collects the output instead of passing it on. Meant
- * for short commands whose output is parsed.
- */
-async function captureCommand(command: string, args: string[]) {
-    const output = { stdout: "", stderr: "" };
-    const status = await runCommand(command, args, {
-        onOutput: (chunk, stream) => {
-            output[stream] += chunk;
-        },
-    });
-
-    return { status, ...output };
 }
 
 /**
@@ -243,47 +196,47 @@ function isArmHost(): boolean {
  * Checks if Docker is installed and available in the system PATH. Returns a
  * result object indicating availability and error details if unavailable.
  */
-export function checkDocker(): ToolCheckResult {
-    try {
-        execSync("docker --version", { stdio: "pipe" });
+export async function checkDocker(): Promise<ToolCheckResult> {
+    if (await commandSucceeds("docker", ["--version"])) {
         return { available: true };
-    } catch (error) {
-        return {
-            available: false,
-            error:
-                "Docker is not installed or not available in your PATH. " +
-                "Please install Docker from https://www.docker.com/products/docker-desktop or " +
-                "ensure it is properly installed and available in your system PATH.",
-        };
     }
+
+    return {
+        available: false,
+        error:
+            "Docker is not installed or not available in your PATH. " +
+            "Please install Docker from https://www.docker.com/products/docker-desktop or " +
+            "ensure it is properly installed and available in your system PATH.",
+    };
 }
 
 /**
  * Checks if Railpack is installed and available in the system PATH. Returns a
  * result object indicating availability and error details if unavailable.
  */
-export function checkRailpack(): ToolCheckResult {
-    try {
-        execSync("railpack --version", { stdio: "pipe" });
+export async function checkRailpack(): Promise<ToolCheckResult> {
+    if (await commandSucceeds("railpack", ["--version"])) {
         return { available: true };
-    } catch (error) {
-        return {
-            available: false,
-            error:
-                "Railpack is not installed or not available in your PATH. " +
-                "Please install Railpack from https://railpack.io or " +
-                "ensure it is properly installed and available in your system PATH.",
-        };
     }
+
+    return {
+        available: false,
+        error:
+            "Railpack is not installed or not available in your PATH. " +
+            "Please install Railpack from https://railpack.io or " +
+            "ensure it is properly installed and available in your system PATH.",
+    };
 }
 
 /**
  * Validates that both Docker and Railpack are installed. Collects all missing
  * tools and throws a single comprehensive error.
  */
-export function checkRequiredTools(): void {
-    const dockerCheck = checkDocker();
-    const railpackCheck = checkRailpack();
+export async function checkRequiredTools(): Promise<void> {
+    const [dockerCheck, railpackCheck] = await Promise.all([
+        checkDocker(),
+        checkRailpack(),
+    ]);
 
     const missingTools: string[] = [];
 

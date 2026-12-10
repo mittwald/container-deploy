@@ -132,6 +132,8 @@ export async function waitUntil<T>(
  * @returns True if the path exists
  */
 export async function pathExists(path: string): Promise<boolean> {
+  // Callers pass paths inside the project directory, not user input.
+  // nosemgrep: detect-non-literal-fs-filename
   return fs.stat(path).then(
     () => true,
     () => false,

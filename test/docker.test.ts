@@ -1,37 +1,21 @@
-import { EventEmitter } from "events";
-import { PassThrough } from "stream";
 import { spawn } from "child_process";
 
 import {
   buildDockerImage,
+  checkDocker,
+  checkRequiredTools,
   localDockerPush,
   DEFAULT_IMAGE_NAME,
   DEFAULT_IMAGE_TAG,
 } from "../src/entities/docker";
 import type { RegistryData, RepositoryData } from "../src/types/index";
+import { fakeChild, fakeUnstartableChild } from "./fake-child";
 
 jest.mock("child_process", () => ({
   spawn: jest.fn(),
-  execSync: jest.fn(),
 }));
 
 const spawnMock = spawn as jest.MockedFunction<typeof spawn>;
-
-// Creates a fake child process that writes the given output and then exits
-// with the given code.
-function fakeChild(exitCode: number, stdout = "", stderr = "") {
-  const child = new EventEmitter() as any;
-  child.stdout = new PassThrough();
-  child.stderr = new PassThrough();
-
-  setImmediate(() => {
-    child.stdout.end(stdout);
-    child.stderr.end(stderr);
-    setImmediate(() => child.emit("close", exitCode));
-  });
-
-  return child;
-}
 
 // Simulate successful commands: long-running ones (build, login, push) write
 // the given output, `docker inspect` returns a fake image ID, and
@@ -212,12 +196,7 @@ describe("buildDockerImage command execution", () => {
   });
 
   it("throws if docker cannot be started", async () => {
-    mockSuccessfulCommands();
-    spawnMock.mockImplementation(() => {
-      const child = new EventEmitter() as any;
-      setImmediate(() => child.emit("error", new Error("spawn docker ENOENT")));
-      return child;
-    });
+    spawnMock.mockImplementation(() => fakeUnstartableChild("docker"));
 
     await expect(
       buildDockerImage(registryData, makeRepositoryData())
@@ -300,6 +279,66 @@ describe("buildDockerImage with Railpack", () => {
     ).rejects.toThrow(
       "Failed to create a Buildx builder for the Railpack build: permission denied"
     );
+  });
+});
+
+describe("tool checks", () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  // Simulates which of the given tools are installed.
+  function mockInstalledTools(installed: string[]) {
+    spawnMock.mockImplementation((cmd) =>
+      installed.includes(cmd as string)
+        ? fakeChild(0, `${cmd} version 1.0.0\n`)
+        : fakeUnstartableChild(cmd as string)
+    );
+  }
+
+  it("reports Docker as available if `docker --version` succeeds", async () => {
+    mockInstalledTools(["docker"]);
+
+    await expect(checkDocker()).resolves.toEqual({ available: true });
+    expect(spawnMock).toHaveBeenCalledWith("docker", ["--version"], expect.anything());
+  });
+
+  it("reports Docker as unavailable if it is not installed", async () => {
+    mockInstalledTools([]);
+
+    const result = await checkDocker();
+
+    expect(result.available).toBe(false);
+    expect(result.error).toMatch(/Docker is not installed/);
+  });
+
+  it("reports Docker as unavailable if `docker --version` fails", async () => {
+    spawnMock.mockImplementation(() => fakeChild(1));
+
+    await expect(checkDocker()).resolves.toMatchObject({ available: false });
+  });
+
+  it("resolves if all required tools are installed", async () => {
+    mockInstalledTools(["docker", "railpack"]);
+
+    await expect(checkRequiredTools()).resolves.toBeUndefined();
+  });
+
+  it("names every missing tool in one error", async () => {
+    mockInstalledTools([]);
+
+    await expect(checkRequiredTools()).rejects.toThrow(
+      /Docker is not installed[\s\S]*Railpack is not installed/
+    );
+  });
+
+  it("names only the missing tool", async () => {
+    mockInstalledTools(["docker"]);
+
+    const error = await checkRequiredTools().catch((e) => e);
+
+    expect(error.message).toMatch(/Railpack is not installed/);
+    expect(error.message).not.toMatch(/Docker is not installed/);
   });
 });
 
