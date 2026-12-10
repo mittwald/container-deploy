@@ -1,3 +1,13 @@
+## [3.0.0](https://github.com/mittwald/container-deploy/compare/v2.1.0...v3.0.0) (2026-12-10)
+
+### ⚠ BREAKING CHANGES
+
+* run tool checks and railpack prepare asynchronously (#33)
+
+### Code Refactoring
+
+* run tool checks and railpack prepare asynchronously ([#33](https://github.com/mittwald/container-deploy/issues/33)) ([a1aee20](https://github.com/mittwald/container-deploy/commit/a1aee20352d7a57df1b98ff31a0ea24be26a85df))
+
 ## [2.1.0](https://github.com/mittwald/container-deploy/compare/v2.0.2...v2.1.0) (2026-12-09)
 
 ### Features
